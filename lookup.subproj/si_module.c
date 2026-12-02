@@ -227,7 +227,12 @@ si_module_with_name(const char *name)
 	pthread_mutex_lock(&module_mutex);
 	char *path = NULL;
 
-	asprintf(&path, "%s/%s.%s", PLUGIN_DIR_PATH, name, PLUGIN_BUNDLE_SUFFIX);
+	if (asprintf(&path, "%s/%s.%s", PLUGIN_DIR_PATH, name, PLUGIN_BUNDLE_SUFFIX) < 0)
+	{
+		/* A failed formatting call does not supply a usable path. */
+		pthread_mutex_unlock(&module_mutex);
+		return NULL;
+	}
 
 	if (path == NULL)
 	{
