@@ -178,26 +178,25 @@ LIBINFO_EXPORT
 si_mod_t *
 si_module_with_name(const char *name)
 {
-	static struct
+	static const struct
 	{
 		const char *name;
 		si_mod_t *(*init)(void);
-		si_mod_t *module;
 	} modules[] =
 	{
-		{ "search", si_module_static_search, NULL },
-		{ "cache", si_module_static_cache, NULL },
-		{ "file", si_module_static_file, NULL },
+		{ "search", si_module_static_search },
+		{ "cache", si_module_static_cache },
+		{ "file", si_module_static_file },
 #ifdef MUSER_AVAILABLE
-		{ "muser", si_module_static_muser, NULL },
+		{ "muser", si_module_static_muser },
 #endif
 #ifdef DS_AVAILABLE
-		{ "ds", si_module_static_ds, NULL },
+		{ "ds", si_module_static_ds },
 #endif
 #ifdef DARLING
-		{ "darling-resolver", si_module_static_darling, NULL },
+		{ "darling-resolver", si_module_static_darling },
 #else
-		{ "mdns", si_module_static_mdns, NULL },
+		{ "mdns", si_module_static_mdns },
 #endif
 		{ NULL, NULL },
 	};
@@ -206,8 +205,10 @@ si_module_with_name(const char *name)
 	int i;
 
 	/*
-	 * We don't need to worry about locking during initialization
-	 * because all modules init routine returns static storage.
+	 * Each built-in factory publishes its static module with dispatch_once.
+	 * Use that synchronization on every lookup, without a second mutable
+	 * pointer cache. Search initialization recursively looks up other modules,
+	 * so the built-in factories must not run under module_mutex.
 	 */
 
 	/* Find the module by name */
@@ -215,12 +216,7 @@ si_module_with_name(const char *name)
 	{
 		if (string_equal(name, modules[i].name))
 		{
-			si = modules[i].module;
-			if (si == NULL)
-			{
-				si = modules[i].init();
-				modules[i].module = si;
-			}
+			si = modules[i].init();
 
 			break;
 		}
