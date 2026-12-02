@@ -22,6 +22,16 @@ its existing lock and fallback behavior. A built-in factory returning `NULL`
 still reaches that fallback; the correction neither adds retries to a factory's
 own once token nor converts a failed search provider into a successful one.
 
+The dynamic fallback also checks the return value of `asprintf` before using
+its output. A negative return releases `module_mutex` and preserves the
+formatter's error without entering the module-loading hook or freeing an
+unspecified failure output. The existing defensive null-output check remains,
+and a successfully allocated path is still freed after the loading attempt.
+Apple's [formatted-output contract][asprintf-apple] describes negative returns
+on errors and a null output on allocation failure; the native
+[asprintf contract][asprintf-native] does not guarantee a usable output after a
+negative return. This follow-up changes no built-in factory or once token.
+
 Cache construction previously initialized each category's one mutex
 `CACHE_MAX` times: 360 calls for 18 distinct objects. The [POSIX mutex
 contract][mutex] does not permit repeated initialization of a live mutex.
@@ -82,6 +92,15 @@ tests a failed search initializer and the unchanged dynamic fallback. The
 provider stand-ins do not implement or qualify actual Directory Service,
 resolver, file-provider or guest dispatch behavior.
 
+Two additional fresh-process cases inject `ENOMEM` with null output and
+`EOVERFLOW` with a nonallocated failure-output sentinel. They require the
+original error, no use or free of that failed output, no loader-hook call or
+module-list mutation, and a released mutex. Each then retries normal formatting
+and checks that the existing failed-loader fallback releases its allocated
+path. The formatting adapter retains `warn_unused_result` even when the host's
+stdio declarations omit it. Normal formatting uses native `vasprintf`; path
+allocation and free counts also cover all 512 concurrent fallback calls.
+
 The cache control extracts the unmodified production once block, its actual
 cache structures, and the actual fetch/insert bodies. A native `pthread_once`
 adapter replaces only the Blocks/dispatch platform wrapper. It records the
@@ -93,23 +112,37 @@ item/list callbacks. Successful mutexes are locked and unlocked after all
 callers join. Repeated access after failure must leave the same disabled state.
 No test-only interface is added to the product and no host account data is read.
 
-## Observed comparison
+## Historical initialization comparison
 
 The pre-correction production source was
 `a13e682ac4ea66347ed3c75ca1e71496756fcef6`, which already contains the separately
-validated reentrant storage correction. The same control can reproduce that
-baseline without changing the checkout:
+validated reentrant storage correction. The comparison below used the eight-case
+fixture recorded at `275ece46d597351456ab4bf400b20ef5d3737518`. The current fixture
+also requires the fallback's formatting return to be checked, so it rejects
+either older source at compilation before running these historical controls.
+
+From this component directory, stage that original fixture and the
+pre-correction source in a temporary directory without moving the checkout:
 
 ```sh
-baseline=$(mktemp -d)
-for source in libinfo.c si_module.c cache_module.c; do
-    git show "a13e682ac4ea66347ed3c75ca1e71496756fcef6:lookup.subproj/$source" > "$baseline/$source"
+libinfo_history=$(mktemp -d)
+mkdir -p "$libinfo_history/tests" "$libinfo_history/lookup.subproj"
+for fixture in cold-initialization.py cold-publication.c cache-initialization.c; do
+    git show "275ece46d597351456ab4bf400b20ef5d3737518:tests/$fixture" > "$libinfo_history/tests/$fixture"
 done
-CC_FOR_BUILD=cc python3 tests/cold-initialization.py --thread-sanitize --source-dir "$baseline"
+git show 275ece46d597351456ab4bf400b20ef5d3737518:lookup.subproj/reentrant-storage.h > "$libinfo_history/lookup.subproj/reentrant-storage.h"
+for source in libinfo.c si_module.c cache_module.c; do
+    git show "a13e682ac4ea66347ed3c75ca1e71496756fcef6:lookup.subproj/$source" > "$libinfo_history/lookup.subproj/$source"
+done
+CC_FOR_BUILD=cc python3 "$libinfo_history/tests/cold-initialization.py" --thread-sanitize
 ```
 
-The baseline command is expected to fail; the temporary directory can be
-removed after reviewing its output. The observed local comparison used x86_64
+The final command is expected to fail. Keep `libinfo_history` for the stricter
+header comparison below, or remove that temporary directory after reviewing the
+results. A toolchain that requires checking `asprintf` may reject this historical
+source before the runtime cases; that compiler failure must not be suppressed.
+
+The observed local comparison used x86_64
 Linux and `cc (Debian 14.2.0-19) 14.2.0`, with native pthread and GCC's sanitizer
 runtime. The compiler flags include `-std=gnu11 -g -O1 -Wall -Wextra -Werror
 -pthread`, plus the requested sanitizer. This is not a report from the Ubuntu
@@ -126,12 +159,80 @@ integration runner.
 | `cache-initialization/mutex-8` | 360 calls, 342 duplicates, no rollback; exit 1 | Nine attempts, exactly eight successful predecessors destroyed; exit 0 |
 | `cache-initialization/mutex-17` | 360 calls, 342 duplicates, no rollback; exit 1 | Eighteen attempts, exactly seventeen successful predecessors destroyed; exit 0 |
 
-The baseline fails all eight cases. The corrected source passes all eight
+That baseline failed all eight cases. The initialization correction passed all eight
 under ThreadSanitizer and AddressSanitizer/UndefinedBehaviorSanitizer, and the
 existing storage control still passes 4,196 checks. Leak detection was disabled
 only for the recorded AddressSanitizer invocation because the development
 executor does not support it; allocation/rollback counts remain explicit in
 the controls. There is no sanitizer suppression list.
+
+## Dynamic-fallback follow-up
+
+The [tenth integration run][tenth-run] built and installed the full source but
+failed `libinfo_cold_initialization` while compiling its native fixture with
+Ubuntu GCC 15.2.0. The unchecked `asprintf` call in
+`275ece46d597351456ab4bf400b20ef5d3737518` triggered
+`-Werror=unused-result`. No runtime case from that fixture executed in that run.
+
+The local reproduction used GCC 14.2.0 with the actual Ubuntu
+`libc6-dev_2.43-2ubuntu2.7_amd64.deb` headers and `-D_FORTIFY_SOURCE=3`, which
+enables their must-check declaration. The package SHA-256 was
+`338a4f0c8fc38f1002447096c62cb412cfa3a5eab034857aec33e343d429551d`.
+The original eight-case fixture failed with the same diagnostic against the
+original source, then compiled and passed all eight under ThreadSanitizer
+against the repaired source. This is a native header/compiler reproduction,
+not another Ubuntu runner execution.
+
+To reproduce that stricter-header comparison, keep the staged eight-case
+fixture above and set `LIBINFO_HEADER_DEB` to the path of the verified
+`libc6-dev_2.43-2ubuntu2.7_amd64.deb` archive. Extract it only into temporary
+storage and create a compiler wrapper:
+
+```sh
+libinfo_headers=$(mktemp -d)
+: "${LIBINFO_HEADER_DEB:?Set LIBINFO_HEADER_DEB to the verified libc6-dev archive}"
+dpkg-deb -x "$LIBINFO_HEADER_DEB" "$libinfo_headers"
+export LIBINFO_UBUNTU_HEADERS="$libinfo_headers/usr/include"
+cat > "$libinfo_history/cc-ubuntu-headers" <<'SH'
+#!/bin/sh
+exec cc -D_FORTIFY_SOURCE=3 \
+    -isystem "$LIBINFO_UBUNTU_HEADERS/x86_64-linux-gnu" \
+    -isystem "$LIBINFO_UBUNTU_HEADERS" "$@"
+SH
+chmod +x "$libinfo_history/cc-ubuntu-headers"
+mkdir -p "$libinfo_history/formatter-baseline"
+for source in libinfo.c si_module.c cache_module.c; do
+    git show "275ece46d597351456ab4bf400b20ef5d3737518:lookup.subproj/$source" > "$libinfo_history/formatter-baseline/$source"
+done
+CC_FOR_BUILD="$libinfo_history/cc-ubuntu-headers" \
+    python3 "$libinfo_history/tests/cold-initialization.py" --thread-sanitize \
+    --source-dir "$libinfo_history/formatter-baseline"
+```
+
+That command is expected to fail with `-Werror=unused-result`. Using the same
+unmodified fixture and wrapper with the repaired checkout must pass all eight:
+
+```sh
+CC_FOR_BUILD="$libinfo_history/cc-ubuntu-headers" \
+    python3 "$libinfo_history/tests/cold-initialization.py" --thread-sanitize \
+    --source-dir "$(pwd)/lookup.subproj"
+```
+
+Both temporary directories can be removed after reviewing the comparison; no
+headers are installed and no compiler warning or sanitizer option is disabled.
+
+The expanded fixture passes all **10 cases** normally, under ThreadSanitizer,
+and under AddressSanitizer/UndefinedBehaviorSanitizer with local native headers.
+It also passes all 10 under ThreadSanitizer with those Ubuntu headers and
+fortification enabled. The preserved must-check declaration makes the current
+fixture reject the original unchecked source with local headers too. No warning
+flag or sanitizer requirement was removed; the required CTest name and timeout
+are unchanged. AddressSanitizer leak detection remains disabled for the recorded
+executor run, with allocation ownership checked explicitly.
+
+The two new error controls exercise the actual module-name lookup body, with
+controlled formatting errors and the existing fake module-loading hook. They
+do not load a native plugin or establish a new guest account result.
 
 A fresh complete integration candidate must still rebuild Libinfo and execute
 the existing eight guest account cases plus the independently required
@@ -151,3 +252,6 @@ copies, private memory inspection or binary instruction analysis.
 [gcc-multilib]: https://packages.ubuntu.com/resolute/gcc-multilib
 [gcc-native]: https://packages.ubuntu.com/resolute/amd64/gcc-15-x86-64-linux-gnu
 [gcc-runtime]: https://packages.ubuntu.com/resolute/amd64/libgcc-15-dev
+[asprintf-apple]: https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/asprintf.3.html
+[asprintf-native]: https://man7.org/linux/man-pages/man3/asprintf.3.html
+[tenth-run]: https://github.com/burdettadam/darling/actions/runs/46932242846
