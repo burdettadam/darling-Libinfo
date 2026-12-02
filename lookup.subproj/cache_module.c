@@ -480,17 +480,30 @@ si_module_static_cache(void)
 
 	dispatch_once(&once, ^{
 		cache_si_private_t *cache;
-		int i, j;
+		int i;
 		
 		cache = calloc(1, sizeof(cache_si_private_t));
 		si.name = strdup("cache");
-		si.private = cache;
+		if ((cache == NULL) || (si.name == NULL))
+		{
+			free(cache);
+			free(si.name);
+			si.name = NULL;
+			return;
+		}
 
-		for (i = 0; i < CACHE_COUNT; i++) {
-			for (j = 0; j < CACHE_MAX; j++) {
-				pthread_mutex_init(&(cache->cache_store[i].mutex), NULL);
+		for (i = 0; i < CACHE_COUNT; i++)
+		{
+			if (pthread_mutex_init(&(cache->cache_store[i].mutex), NULL) != 0)
+			{
+				while (i > 0) pthread_mutex_destroy(&(cache->cache_store[--i].mutex));
+				free(cache);
+				return;
 			}
 		}
+
+		/* A failed construction leaves the optional cache disabled. */
+		si.private = cache;
 	});
 
 	return &si;
