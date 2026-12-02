@@ -6,6 +6,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME libinfo_reentrant_storage
 	COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/reentrant-storage.py)
 set_tests_properties(libinfo_reentrant_storage PROPERTIES TIMEOUT 30)
+add_test(NAME libinfo_cold_initialization
+	COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cold-initialization.py --thread-sanitize)
+set_tests_properties(libinfo_cold_initialization PROPERTIES TIMEOUT 60)
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 4 OR CMAKE_INSTALL_LIBDIR STREQUAL "lib32")
 	set(BITS 32)
