@@ -74,8 +74,9 @@ def main():
         if args.sanitize:
             common += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
         failed = 0
+        total = 0
         for topic, cases in (
-                ('cold-publication', ('accounts', 'search-failure')),
+                ('cold-publication', ('accounts', 'search-failure', 'path-allocation', 'path-error')),
                 ('cache-initialization', ('success', 'calloc', 'name', 'mutex-0', 'mutex-8', 'mutex-17'))):
             executable = work / topic
             subprocess.run([*common, str(ROOT / 'tests' / (topic + '.c')),
@@ -84,7 +85,8 @@ def main():
                 result = subprocess.run([str(executable), case], timeout=15)
                 print(f'{topic}/{case}: exit={result.returncode}', flush=True)
                 failed += result.returncode != 0
-        print(f'8 cold-start cases, {failed} failed', flush=True)
+                total += 1
+        print(f'{total} cold-start cases, {failed} failed', flush=True)
         return 1 if failed else 0
 
 
