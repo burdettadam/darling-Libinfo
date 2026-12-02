@@ -44,5 +44,8 @@ APSL-2.0 component code in place and adds independently written arithmetic
 helpers and controls under that license. No external implementation, restricted
 Apple material or binary instruction inspection was used.
 
-Lazy provider publication and cache-mutex initialization remain separate
-follow-ups; this storage change does not claim to resolve them.
+At `a13e682ac4ea66347ed3c75ca1e71496756fcef6`, lazy provider publication and
+cache-mutex initialization remained separate follow-ups. Their subsequent
+correction and native comparison are recorded in
+[COLD-INITIALIZATION.md](COLD-INITIALIZATION.md). This storage change by itself
+does not claim to resolve them.
