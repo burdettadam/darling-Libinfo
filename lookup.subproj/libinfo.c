@@ -84,22 +84,14 @@ typedef struct
 si_mod_t *
 si_search_file(void)
 {
-	static si_mod_t *search = NULL;
-
-	if (search == NULL) search = si_module_with_name("file");
-
-	return search;
+	return si_module_with_name("file");
 }
 
 LIBINFO_EXPORT
 si_mod_t *
 si_search(void)
 {
-	static si_mod_t *search = NULL;
-
-	if (search == NULL) search = si_module_with_name("search");
-
-	return search;
+	return si_module_with_name("search");
 }
 
 LIBINFO_EXPORT
