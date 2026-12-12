@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: APSL-2.0
- * The unmodified production cache initialization block runs behind a native
+ * The unmodified production cache initializer runs behind a native
  * pthread_once adapter. Mutex wrappers check object lifetime and inject errors.
  */
 #define _GNU_SOURCE 1
@@ -89,8 +89,6 @@ static int controlled_mutex_destroy(pthread_mutex_t *mutex) {
     return EINVAL;
 }
 
-static void initialize(void) {
-    ++initializations;
 #define calloc controlled_calloc
 #define strdup controlled_strdup
 #define free controlled_free
@@ -102,6 +100,10 @@ static void initialize(void) {
 #undef free
 #undef strdup
 #undef calloc
+
+static void initialize(void) {
+    ++initializations;
+    cache_initialize(&si);
 }
 static void *worker(void *unused) {
     (void)unused;
