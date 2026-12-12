@@ -101,9 +101,12 @@ path. The formatting adapter retains `warn_unused_result` even when the host's
 stdio declarations omit it. Normal formatting uses native `vasprintf`; path
 allocation and free counts also cover all 512 concurrent fallback calls.
 
-The cache control extracts the unmodified production once block, its actual
-cache structures, and the actual fetch/insert bodies. A native `pthread_once`
-adapter replaces only the Blocks/dispatch platform wrapper. It records the
+The cache control extracts the unmodified production initializer, its actual
+cache structures, and the actual fetch/insert bodies. The Blocks and no-Blocks
+production wrappers both invoke that shared initializer, and the extractor
+checks those bindings. A native `pthread_once` adapter replaces the platform
+once wrapper; it does not qualify the PowerPC once primitive or guest ABI.
+It records the
 addresses passed to real mutex initialization and destruction and injects
 allocation/name/mutex failures. A repeated initialization is recorded and
 returns `EBUSY` without executing undefined repeated initialization. Disabled
