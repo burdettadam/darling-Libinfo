@@ -58,11 +58,19 @@ def main():
         end = cache.index('\nstatic void *\ncache_validate_item', start)
         (work / 'cache-types.inc').write_text(cache[start:end])
         factory = function(cache, 'si_module_static_cache')
-        opening = factory.index('dispatch_once(&once, ^{') + len('dispatch_once(&once, ^')
-        closing = body_end(factory, opening)
-        if factory[closing:].strip() != ');\n\n\treturn &si;\n}':
+        wrappers = '''#if __BLOCKS__
+\tdispatch_once(&once, ^{
+\t\tcache_initialize(&si);
+\t});
+#else
+\tif (libinfo_once_enter(&once)) {
+\t\tcache_initialize(&si);
+\t\tlibinfo_once_leave(&once);
+\t}
+#endif'''
+        if wrappers not in factory or factory.count('cache_initialize(&si);') != 2:
             raise ValueError('Cache factory wrapper changed; review the host once adapter')
-        (work / 'cache-body.inc').write_text(factory[opening + 1:closing - 1])
+        (work / 'cache-body.inc').write_text(function(cache, 'cache_initialize'))
         (work / 'cache-access.inc').write_text(''.join(function(cache, name) for name in
             ('cache_fetch_item', 'cache_fetch_list', 'si_cache_add_item', 'si_cache_add_list')))
         common = [compiler, '-std=gnu11', '-g', '-O1',
