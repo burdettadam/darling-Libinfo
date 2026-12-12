@@ -408,6 +408,36 @@ cache_close(si_mod_t *si)
 	free(pp);
 }
 
+static void
+cache_initialize(si_mod_t *module)
+{
+	cache_si_private_t *cache;
+	int i;
+
+	cache = calloc(1, sizeof(cache_si_private_t));
+	module->name = strdup("cache");
+	if ((cache == NULL) || (module->name == NULL))
+	{
+		free(cache);
+		free(module->name);
+		module->name = NULL;
+		return;
+	}
+
+	for (i = 0; i < CACHE_COUNT; i++)
+	{
+		if (pthread_mutex_init(&(cache->cache_store[i].mutex), NULL) != 0)
+		{
+			while (i > 0) pthread_mutex_destroy(&(cache->cache_store[--i].mutex));
+			free(cache);
+			return;
+		}
+	}
+
+	/* A failed construction leaves the optional cache disabled. */
+	module->private = cache;
+}
+
 si_mod_t *
 si_module_static_cache(void)
 {
@@ -483,49 +513,12 @@ si_module_static_cache(void)
 
 #if __BLOCKS__
 	dispatch_once(&once, ^{
-		cache_si_private_t *cache;
-		int i;
-		
-		cache = calloc(1, sizeof(cache_si_private_t));
-		si.name = strdup("cache");
-		if ((cache == NULL) || (si.name == NULL))
-		{
-			free(cache);
-			free(si.name);
-			si.name = NULL;
-			return;
-		}
-
-		for (i = 0; i < CACHE_COUNT; i++)
-		{
-			if (pthread_mutex_init(&(cache->cache_store[i].mutex), NULL) != 0)
-			{
-				while (i > 0) pthread_mutex_destroy(&(cache->cache_store[--i].mutex));
-				free(cache);
-				return;
-			}
-		}
-
-		/* A failed construction leaves the optional cache disabled. */
-		si.private = cache;
+		cache_initialize(&si);
 	});
 #else
 	if (libinfo_once_enter(&once)) {
-	do {
-		cache_si_private_t *cache;
-		int i, j;
-		
-		cache = calloc(1, sizeof(cache_si_private_t));
-		si.name = strdup("cache");
-		si.private = cache;
-
-		for (i = 0; i < CACHE_COUNT; i++) {
-			for (j = 0; j < CACHE_MAX; j++) {
-				pthread_mutex_init(&(cache->cache_store[i].mutex), NULL);
-			}
-		}
-		} while (0);
-	libinfo_once_leave(&once);
+		cache_initialize(&si);
+		libinfo_once_leave(&once);
 	}
 #endif
 
