@@ -8,6 +8,10 @@ if(Python3_Interpreter_FOUND)
 		COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/reentrant-storage.py
 			--cc "${HOST_CC}")
 	set_tests_properties(libinfo_reentrant_storage PROPERTIES TIMEOUT 30)
+	add_test(NAME libinfo_cache_initialization
+		COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cache-initialization.py
+			--cc "${HOST_CC}")
+	set_tests_properties(libinfo_cache_initialization PROPERTIES TIMEOUT 30)
 endif()
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 4 OR CMAKE_INSTALL_LIBDIR STREQUAL "lib32")
