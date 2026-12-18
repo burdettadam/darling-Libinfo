@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.13)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME libinfo_reentrant_storage
-	COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/reentrant-storage.py)
+	COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/reentrant-storage.py --cc "${HOST_CC}")
 set_tests_properties(libinfo_reentrant_storage PROPERTIES TIMEOUT 30)
 add_test(NAME libinfo_cold_initialization
 	COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cold-initialization.py --thread-sanitize)

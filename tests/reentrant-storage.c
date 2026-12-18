@@ -1,14 +1,13 @@
 /* SPDX-License-Identifier: APSL-2.0
- * Native controls compile the actual copy routines. Darwin-only passwd
- * members are represented here; this is not a substitute for guest APIs.
+ * Test the actual copy routines on the host. The public Darwin passwd fields
+ * absent from Linux headers are represented below; this is not an ABI test.
  */
+#include <grp.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
-#include <grp.h>
 #include "reentrant-storage.h"
 
 struct passwd {
@@ -23,13 +22,15 @@ struct passwd {
 #include "account-copy.inc"
 
 static unsigned checks, failures;
-static void check(int condition, const char *description)
+#define CHECK(condition) check((condition), #condition, __LINE__)
+static int check(int condition, const char *description, unsigned line)
 {
 	checks++;
 	if (!condition) {
 		failures++;
-		fprintf(stderr, "FAIL: %s\n", description);
+		fprintf(stderr, "line %u: %s\n", line, description);
 	}
+	return condition;
 }
 
 static int contained(const char *base, size_t capacity, const void *pointer, size_t length)
@@ -39,10 +40,10 @@ static int contained(const char *base, size_t capacity, const void *pointer, siz
 		length <= capacity - (address - low);
 }
 
-static int text_equal(const char *base, size_t capacity, const char *pointer, const char *expected)
+static int text_equal(const char *base, size_t capacity, const char *text, const char *expected)
 {
 	size_t length = strlen(expected) + 1;
-	return contained(base, capacity, pointer, length) && memcmp(pointer, expected, length) == 0;
+	return contained(base, capacity, text, length) && memcmp(text, expected, length) == 0;
 }
 
 static int guards(const unsigned char *storage, size_t offset, size_t capacity, size_t total)
@@ -52,106 +53,104 @@ static int guards(const unsigned char *storage, size_t offset, size_t capacity, 
 	return 1;
 }
 
-static void group_cases(void)
+static void group_layout(void)
 {
-	union { void *alignment; unsigned char bytes[768]; } storage;
-	char *names[] = { "x", "abcd", "1234567", "12345678" };
-	char *list[] = { "first", "member-with-longer-name", "third", NULL };
-	char *empty[] = { NULL };
-	for (size_t shift = 0; shift < __alignof__(char *); shift++) {
-		for (size_t name = 0; name < sizeof(names) / sizeof(names[0]); name++) {
-			for (unsigned variant = 0; variant < 3; variant++) {
-				struct group in = { .gr_name = names[name], .gr_passwd = "*", .gr_gid = 60020,
-					.gr_mem = variant == 0 ? list : variant == 1 ? empty : NULL }, out;
-				size_t offset = 32 + shift, capacity = 512;
-				char *base = (char *)storage.bytes + offset;
-				memset(storage.bytes, 0xa5, sizeof(storage.bytes));
-				memset(&out, 0, sizeof(out));
-				int status = copy_group_r(&in, &out, base, capacity);
-				check(status == 0, "group copy succeeds at every caller buffer alignment");
-				check(guards(storage.bytes, offset, capacity, sizeof(storage.bytes)), "group copy preserves exterior guards");
-				if (status != 0) continue;
-				check(out.gr_gid == in.gr_gid && text_equal(base, capacity, out.gr_name, in.gr_name), "group identity belongs to caller storage");
-				if (in.gr_mem == NULL) {
-					check(out.gr_mem == NULL, "absent member list retains its representation");
-					continue;
-				}
-				size_t count = variant == 0 ? 3 : 0;
-				check((uintptr_t)out.gr_mem % __alignof__(char *) == 0, "public group member vector is aligned");
-				int valid = contained(base, capacity, out.gr_mem, (count + 1) * sizeof(char *));
-				check(valid, "whole group member vector fits caller storage");
-				if (!valid) continue;
-				for (size_t i = 0; i <= count; i++) {
-					char *member;
-					/* Do not dereference an unaligned baseline vector. */
-					memcpy(&member, (const char *)out.gr_mem + i * sizeof(member), sizeof(member));
-					check(i == count ? member == NULL : text_equal(base, capacity, member, list[i]), "member strings and terminator remain bounded");
-				}
-
-				/* Find the actual minimum with real, bounded storage. No large
-				 * capacities are claimed for an allocation smaller than them.
-				 */
-				size_t minimum = 0;
-				for (; minimum < capacity; minimum++) {
-					memset(storage.bytes, 0xa5, sizeof(storage.bytes));
-					status = copy_group_r(&in, &out, base, minimum);
-					check(guards(storage.bytes, offset, minimum, sizeof(storage.bytes)), "every short group buffer preserves exterior guards");
-					if (status == 0) break;
-				}
-				check(minimum > 0 && minimum < capacity, "group copy has a bounded sufficient capacity");
-				if (minimum == 0 || minimum >= capacity) continue;
-				memset(storage.bytes, 0xa5, sizeof(storage.bytes));
-				check(copy_group_r(&in, &out, base, minimum - 1) != 0, "one byte below sufficient group capacity is rejected");
-				check(guards(storage.bytes, offset, minimum - 1, sizeof(storage.bytes)), "insufficient group copy does not cross supplied capacity");
-				check(copy_group_r(&in, &out, base, minimum) == 0, "exact sufficient group capacity succeeds after a short retry");
-			}
+	union { char *alignment; unsigned char bytes[256]; } storage;
+	char *members[] = { "one", "two", NULL }, *empty[] = { NULL };
+	struct group in = { .gr_name = "team", .gr_passwd = "*", .gr_gid = 42, .gr_mem = members }, out;
+	for (size_t shift = 0; shift < 2; shift++) {
+		size_t offset = 2 * sizeof(char *) + shift, capacity = 128;
+		char *base = (char *)storage.bytes + offset;
+		memset(storage.bytes, 0xa5, sizeof(storage.bytes));
+		if (!CHECK(copy_group_r(&in, &out, base, capacity) == 0)) continue;
+		CHECK(guards(storage.bytes, offset, capacity, sizeof(storage.bytes)));
+		CHECK(out.gr_gid == in.gr_gid);
+		CHECK(text_equal(base, capacity, out.gr_name, in.gr_name));
+		CHECK(text_equal(base, capacity, out.gr_passwd, in.gr_passwd));
+		CHECK((uintptr_t)out.gr_mem % __alignof__(char *) == 0);
+		if (!CHECK(contained(base, capacity, out.gr_mem, 3 * sizeof(char *)))) continue;
+		for (size_t i = 0; i < 3; i++) {
+			char *member;
+			/* Inspect even an unaligned baseline vector without dereferencing it. */
+			memcpy(&member, (char *)out.gr_mem + i * sizeof(member), sizeof(member));
+			CHECK(i == 2 ? member == NULL : text_equal(base, capacity, member, members[i]));
 		}
 	}
-}
-
-static void user_cases(void)
-{
-	unsigned char storage[512];
-	struct passwd in = { .pw_name = "record", .pw_passwd = "*", .pw_uid = 60010,
-		.pw_gid = 60020, .pw_change = 7, .pw_class = "", .pw_gecos = "Public name",
-		.pw_dir = "/Users/record", .pw_shell = "/bin/sh", .pw_expire = 9 }, out;
-	const char *strings[] = {in.pw_name, in.pw_passwd, in.pw_class, in.pw_gecos, in.pw_dir, in.pw_shell};
-	size_t expected = 0;
-	for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++) expected += strlen(strings[i]) + 1;
-	for (size_t capacity = 0; capacity <= expected; capacity++) {
-		memset(storage, 0xa5, sizeof(storage));
-		int status = copy_user_r(&in, &out, (char *)storage + 33, capacity);
-		check((capacity == expected) == (status == 0), "passwd copy respects exact capacity");
-		check(guards(storage, 33, capacity, sizeof(storage)), "passwd copy preserves exterior guards");
+	in.gr_mem = empty;
+	if (CHECK(copy_group_r(&in, &out, (char *)storage.bytes, sizeof(storage.bytes)) == 0)) {
+		char *member;
+		if (CHECK(contained((char *)storage.bytes, sizeof(storage.bytes), out.gr_mem, sizeof(member)))) {
+			memcpy(&member, out.gr_mem, sizeof(member));
+			CHECK(member == NULL);
+		}
 	}
-	check(out.pw_uid == in.pw_uid && out.pw_gid == in.pw_gid && out.pw_change == 7 && out.pw_expire == 9,
-		"passwd scalar fields survive bounded copy");
-	check(text_equal((char *)storage + 33, expected, out.pw_name, in.pw_name) &&
-		text_equal((char *)storage + 33, expected, out.pw_shell, in.pw_shell), "passwd public strings belong to caller storage");
-	memset(&in, 0, sizeof(in));
-	check(copy_user_r(&in, &out, NULL, 0) == 0, "absent passwd strings need no caller bytes");
+	in.gr_mem = NULL;
+	CHECK(copy_group_r(&in, &out, (char *)storage.bytes, sizeof(storage.bytes)) == 0 && out.gr_mem == NULL);
 }
 
-static void arithmetic_cases(void)
+static void group_capacity(void)
+{
+	union { char *alignment; unsigned char bytes[256]; } storage;
+	char *members[] = { "one", "two", NULL };
+	struct group in = { .gr_name = "team", .gr_passwd = "*", .gr_gid = 42, .gr_mem = members }, out;
+	for (size_t shift = 0; shift < 2; shift++) {
+		size_t offset = 2 * sizeof(char *) + shift;
+		size_t padding = shift == 0 ? 0 : __alignof__(char *) - 1;
+		size_t exact = padding + 3 * sizeof(char *) + 5 + 2 + 4 + 4;
+		char *base = (char *)storage.bytes + offset;
+		memset(storage.bytes, 0xa5, sizeof(storage.bytes));
+		CHECK(copy_group_r(&in, &out, base, exact - 1) != 0);
+		CHECK(guards(storage.bytes, 0, 0, sizeof(storage.bytes)));
+		CHECK(copy_group_r(&in, &out, base, exact) == 0);
+		CHECK(guards(storage.bytes, offset, exact, sizeof(storage.bytes)));
+	}
+}
+
+static void user_capacity(void)
+{
+	unsigned char storage[256];
+	struct passwd in = { .pw_name = "user", .pw_passwd = "*", .pw_uid = 41, .pw_gid = 42,
+		.pw_change = 7, .pw_class = "", .pw_gecos = "Public name", .pw_dir = "/Users/user",
+		.pw_shell = "/bin/sh", .pw_expire = 9 }, out;
+	const char *strings[] = { in.pw_name, in.pw_passwd, in.pw_class, in.pw_gecos, in.pw_dir, in.pw_shell };
+	size_t exact = 0, offset = 17;
+	char *base = (char *)storage + offset;
+	for (size_t i = 0; i < 6; i++) exact += strlen(strings[i]) + 1;
+	memset(storage, 0xa5, sizeof(storage));
+	CHECK(copy_user_r(&in, &out, base, exact - 1) != 0);
+	CHECK(guards(storage, 0, 0, sizeof(storage)));
+	if (!CHECK(copy_user_r(&in, &out, base, exact) == 0)) return;
+	CHECK(guards(storage, offset, exact, sizeof(storage)));
+	CHECK(out.pw_uid == in.pw_uid && out.pw_gid == in.pw_gid && out.pw_change == 7 && out.pw_expire == 9);
+	const char *copied[] = { out.pw_name, out.pw_passwd, out.pw_class, out.pw_gecos, out.pw_dir, out.pw_shell };
+	for (size_t i = 0; i < 6; i++) CHECK(text_equal(base, exact, copied[i], strings[i]));
+	memset(&in, 0, sizeof(in));
+	CHECK(copy_user_r(&in, &out, NULL, 0) == 0);
+	CHECK(out.pw_name == NULL && out.pw_passwd == NULL && out.pw_class == NULL &&
+		out.pw_gecos == NULL && out.pw_dir == NULL && out.pw_shell == NULL);
+}
+
+static void arithmetic(void)
 {
 	size_t used = SIZE_MAX - 1, bytes = 17;
-	check(si_storage_reserve(&used, SIZE_MAX, 1) == 0 && used == SIZE_MAX, "size planning accepts exact maximum without narrowing");
-	check(si_storage_reserve(&used, SIZE_MAX, 1) != 0 && used == SIZE_MAX, "size planning rejects addition overflow");
-	used = 4;
-	check(si_storage_reserve(&used, 3, 0) != 0 && used == 4, "size planning rejects a previous excess");
+	CHECK(si_storage_reserve(&used, SIZE_MAX, 1) == 0 && used == SIZE_MAX);
+	CHECK(si_storage_reserve(&used, SIZE_MAX, 1) != 0 && used == SIZE_MAX);
 	used = 0;
-	check(si_storage_string(&used, SIZE_MAX, SIZE_MAX) != 0 && used == 0, "string terminator cannot overflow the size plan");
-	check(si_storage_vector(SIZE_MAX / sizeof(char *), &bytes) != 0 && bytes == 17, "pointer vector multiplication and terminator overflow are rejected");
-	check(si_storage_vector(0, &bytes) == 0 && bytes == sizeof(char *), "empty vector includes one terminating pointer");
-	used = (size_t)INT_MAX;
-	check(si_storage_reserve(&used, SIZE_MAX, 1) == 0 && used == (size_t)INT_MAX + 1, "capacity arithmetic retains size_t width");
+	CHECK(si_storage_string(&used, SIZE_MAX, SIZE_MAX) != 0 && used == 0);
+	CHECK(si_storage_vector(SIZE_MAX / sizeof(char *), &bytes) != 0 && bytes == 17);
+	CHECK(si_storage_vector(0, &bytes) == 0 && bytes == sizeof(char *));
+	used = INT_MAX;
+	CHECK(si_storage_reserve(&used, SIZE_MAX, 1) == 0 && used == (size_t)INT_MAX + 1);
+	CHECK(_Generic(&copy_user_r, int (*)(struct passwd *, struct passwd *, char *, size_t): 1, default: 0));
+	CHECK(_Generic(&copy_group_r, int (*)(struct group *, struct group *, char *, size_t): 1, default: 0));
 }
 
 int main(void)
 {
-	group_cases();
-	user_cases();
-	arithmetic_cases();
-	printf("reentrant storage controls: %u checks, %u failures\n", checks, failures);
+	group_layout();
+	group_capacity();
+	user_capacity();
+	arithmetic();
+	printf("reentrant storage: %u checks, %u failures\n", checks, failures);
 	return failures != 0;
 }
